@@ -35,6 +35,10 @@ enum RowStatus {
   SKIPPED
 }
 
+enum StaffRole {
+  VIEWER
+}
+
 // Every business table carries companyId so another company can be added later (BRD R3 / Annexure A.2).
 model Company {
   id       String    @id @default(cuid())
@@ -42,6 +46,33 @@ model Company {
   name     String
   sites    Site[]
   products Product[]
+  staff    Staff[]
+}
+
+model Staff {
+  id           String    @id @default(cuid())
+  companyId    String
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         StaffRole @default(VIEWER)
+  active       Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  company      Company   @relation(fields: [companyId], references: [id])
+  sessions     Session[]
+
+  @@index([companyId, active])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  staffId   String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  staff     Staff    @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@index([staffId, expiresAt])
 }
 
 model Site {

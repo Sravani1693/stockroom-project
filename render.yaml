@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: stockroom-staging
+    runtime: node
+    plan: free
+    branch: main
+    autoDeployTrigger: commit
+    buildCommand: npm ci --include=dev && npm run db:generate && npm run build
+    startCommand: npm run start:staging
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ENV
+        value: staging
+      - key: IMPORTS_ENABLED
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: stockroom-staging-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: STAGING_USERS_JSON
+        sync: false
+databases:
+  - name: stockroom-staging-db
+    databaseName: stockroom
+    user: stockroom
+    plan: free
