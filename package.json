@@ -1,0 +1,34 @@
+{
+  "name": "stockroom-backend",
+  "version": "0.2.0",
+  "private": true,
+  "description": "StockRoom Release 1.0 for Zenmark Digital - Week 2: ledger, items and data load",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "worker": "tsx src/worker.ts",
+    "build": "tsc -p .",
+    "test": "vitest run",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:generate": "prisma generate",
+    "load:file": "tsx scripts/load-file.ts",
+    "dry-run": "tsx scripts/dry-run.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.0.0",
+    "bullmq": "^5.34.0",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.0",
+    "ioredis": "^5.4.1",
+    "multer": "^2.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.0.0",
+    "prisma": "^6.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
