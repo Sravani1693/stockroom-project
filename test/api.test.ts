@@ -1,0 +1,162 @@
+import argon2 from 'argon2';
+import request from 'supertest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  queryRaw: vi.fn(),
+  staffFindUnique: vi.fn(),
+  sessionCreate: vi.fn(),
+  sessionFindUnique: vi.fn(),
+  sessionDeleteMany: vi.fn(),
+  productFindMany: vi.fn(),
+  productFindFirst: vi.fn(),
+  siteFindMany: vi.fn(),
+  stockBalanceFindMany: vi.fn(),
+}));
+
+vi.mock('../src/db', () => ({
+  prisma: {
+    $queryRaw: mocks.queryRaw,
+    staff: { findUnique: mocks.staffFindUnique },
+    session: {
+      create: mocks.sessionCreate,
+      findUnique: mocks.sessionFindUnique,
+      deleteMany: mocks.sessionDeleteMany,
+    },
+    product: { findMany: mocks.productFindMany, findFirst: mocks.productFindFirst },
+    site: { findMany: mocks.siteFindMany },
+    stockBalance: { findMany: mocks.stockBalanceFindMany },
+  },
+}));
+
+describe('staging API', () => {
+  let app: typeof import('../src/app').app;
+  let staff: {
+    id: string;
+    companyId: string;
+    email: string;
+    name: string;
+    passwordHash: string;
+    role: 'VIEWER';
+    active: boolean;
+    company: { slug: string };
+  };
+
+  beforeAll(async () => {
+    process.env.IMPORTS_ENABLED = 'false';
+    process.env.NODE_ENV = 'test';
+    const module = await import('../src/app');
+    app = module.app;
+    staff = {
+      id: 'staff_1',
+      companyId: 'company_1',
+      email: 'viewer@example.test',
+      name: 'Staging Viewer',
+      passwordHash: await argon2.hash('a-correct-password'),
+      role: 'VIEWER',
+      active: true,
+      company: { slug: 'zenmark' },
+    };
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.queryRaw.mockResolvedValue([{ '?column?': 1 }]);
+    mocks.staffFindUnique.mockResolvedValue(staff);
+    mocks.sessionCreate.mockResolvedValue({ id: 'session_1' });
+    mocks.sessionFindUnique.mockResolvedValue({
+      id: 'session_1',
+      staffId: staff.id,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      staff,
+    });
+    mocks.sessionDeleteMany.mockResolvedValue({ count: 1 });
+    mocks.productFindMany.mockResolvedValue([]);
+    mocks.productFindFirst.mockResolvedValue({
+      id: 'product_1', brand: 'StockRoom Demo', category: 'Mobile', name: 'Demo Phone A', tracking: 'QUANTITY',
+    });
+    mocks.siteFindMany.mockResolvedValue([
+      { id: 'site_cs', code: 'CS', name: 'Central Store' },
+      { id: 'site_hz', code: 'HZ', name: 'Hazratganj' },
+    ]);
+    mocks.stockBalanceFindMany.mockResolvedValue([{ siteId: 'site_cs', qty: 4 }]);
+  });
+
+  it('returns OK when PostgreSQL responds and 503 when it does not', async () => {
+    await request(app).get('/api/v1/health').expect(200, { status: 'ok' });
+    mocks.queryRaw.mockRejectedValueOnce(new Error('database unavailable'));
+    await request(app).get('/api/v1/health').expect(503, { status: 'down' });
+  });
+
+  it('sets a signed, HTTP-only same-site cookie for a valid viewer login', async () => {
+    const agent = request.agent(app);
+    const response = await agent.post('/api/v1/auth/login')
+      .send({ email: staff.email, password: 'a-correct-password' })
+      .expect(200);
+
+    expect(response.body.staff).toEqual({ id: staff.id, name: staff.name, email: staff.email, role: 'VIEWER' });
+    const cookie = response.headers['set-cookie'][0] as string;
+    expect(cookie).toContain('HttpOnly');
+    expect(cookie).toContain('SameSite=Lax');
+    expect(cookie).toContain('stockroom_session=s%3A');
+    await agent.get('/api/v1/auth/me').expect(200, {
+      staff: { id: staff.id, name: staff.name, email: staff.email, role: 'VIEWER' },
+    });
+  });
+
+  it('rejects invalid passwords without issuing a session cookie', async () => {
+    const response = await request(app).post('/api/v1/auth/login')
+      .send({ email: staff.email, password: 'incorrect-password' })
+      .expect(401);
+    expect(response.headers['set-cookie']).toBeUndefined();
+    expect(response.body).toEqual({ error: 'invalid email or password' });
+  });
+
+  it('requires a session for product and stock data', async () => {
+    await request(app).get('/api/v1/products').expect(401);
+    await request(app).get('/api/v1/stock?productId=product_1').expect(401);
+  });
+
+  it('searches products within the authenticated company', async () => {
+    mocks.productFindMany.mockResolvedValue([{
+      id: 'product_1',
+      brand: 'StockRoom Demo',
+      category: 'Mobile',
+      name: 'Demo Phone A',
+      ram: null,
+      storage: null,
+      colour: null,
+      tracking: 'QUANTITY',
+      balances: [{ qty: 4 }, { qty: 2 }],
+    }]);
+    const agent = request.agent(app);
+    await agent.post('/api/v1/auth/login').send({ email: staff.email, password: 'a-correct-password' }).expect(200);
+    const response = await agent.get('/api/v1/products?search=phone&companyId=other_company').expect(200);
+
+    expect(response.body.products[0]).toMatchObject({ id: 'product_1', totalOnHand: 6 });
+    const query = mocks.productFindMany.mock.calls[0][0];
+    expect(query.where.companyId).toBe(staff.companyId);
+    expect(query.where.OR[0].name.contains).toBe('phone');
+  });
+
+  it('returns zero quantities for empty site balances and hides foreign-company products', async () => {
+    const agent = request.agent(app);
+    await agent.post('/api/v1/auth/login').send({ email: staff.email, password: 'a-correct-password' }).expect(200);
+    const response = await agent.get('/api/v1/stock?productId=product_1').expect(200);
+    expect(response.body.sites).toEqual([
+      { id: 'site_cs', code: 'CS', name: 'Central Store', qty: 4 },
+      { id: 'site_hz', code: 'HZ', name: 'Hazratganj', qty: 0 },
+    ]);
+    expect(mocks.productFindFirst.mock.calls[0][0].where.companyId).toBe(staff.companyId);
+
+    mocks.productFindFirst.mockResolvedValueOnce(null);
+    await agent.get('/api/v1/stock?productId=foreign_product').expect(404, { error: 'product not found' });
+  });
+
+  it('revokes a session on logout', async () => {
+    const agent = request.agent(app);
+    await agent.post('/api/v1/auth/login').send({ email: staff.email, password: 'a-correct-password' }).expect(200);
+    await agent.post('/api/v1/auth/logout').expect(204);
+    expect(mocks.sessionDeleteMany).toHaveBeenCalledWith({ where: { tokenHash: expect.any(String) } });
+  });
+});
