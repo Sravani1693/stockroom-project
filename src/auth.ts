@@ -1,5 +1,6 @@
 import argon2 from 'argon2';
 import crypto from 'node:crypto';
+import type { StaffRole } from '@prisma/client';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { prisma } from './db';
 
@@ -12,7 +13,7 @@ export type AuthenticatedStaff = {
   companySlug: string;
   email: string;
   name: string;
-  role: 'VIEWER';
+  role: StaffRole;
 };
 
 declare global {
