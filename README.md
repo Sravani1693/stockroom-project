@@ -31,6 +31,28 @@ Open `http://localhost:5173`. The Vite server proxies `/api` requests to the API
 
 To use the original import pipeline locally, keep `IMPORTS_ENABLED=true`, configure Redis, run `npm run dev`, and run the worker in another terminal with `npm run worker`.
 
+## Purchase orders and receiving
+
+Authenticated staff can view purchase orders. Only `CENTRAL_STORE` staff can create orders or receive against them. A PO line exposes `orderedQty`, `receivedQty`, and `openQty` (`orderedQty - receivedQty`). The BRD allows multiple deliveries per line and rejects any delivery that would exceed the ordered quantity (R15–R16).
+
+Create an order with `POST /api/v1/purchase-orders`:
+
+```json
+{
+  "supplierName": "Gomti Infotech",
+  "siteId": "site_id",
+  "lines": [{ "productId": "product_id", "orderedQty": 5 }]
+}
+```
+
+Receive a quantity-tracked line with `POST /api/v1/receipts`:
+
+```json
+{ "purchaseOrderLineId": "line_id", "quantity": 3 }
+```
+
+For a serial-tracked line, pass one primary serial per unit in `units`; a dual-SIM phone can include its second IMEI as `secondary` (BRD R17). The response returns the updated line and its remaining `openQty`. An over-receipt returns HTTP 409; invalid or previously received serials are held and rejected.
+
 ## Staging on Render
 
 The root `render.yaml` defines a free Node web service and a free PostgreSQL database. It deploys `main`, runs Prisma migrations and the staging seed before starting the API, and uses `/api/v1/health` as its HTTP health check. The service serves the built React app and API from one URL.

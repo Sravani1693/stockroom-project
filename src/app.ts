@@ -39,6 +39,7 @@ const cookieOptions = {
 
 app.set('trust proxy', process.env.NODE_ENV === 'production' ? 1 : false);
 app.use(express.json({ limit: '16kb' }));
+app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 app.use(cookieParser(cookieSecret));
 
 const loginLimiter = rateLimit({
@@ -287,8 +288,11 @@ app.get('/api/v1/purchase-orders/:id', requireAuth, requireReadAccess, asyncHand
 
 app.post('/api/v1/receipts', requireAuth, requireCentralStore, asyncHandler(async (req, res) => {
   const purchaseOrderLineId = typeof req.body?.purchaseOrderLineId === 'string' ? req.body.purchaseOrderLineId : '';
-  const quantity = req.body?.quantity;
-  if (!purchaseOrderLineId || typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity <= 0) {
+  const rawQuantity: unknown = req.body?.quantity;
+  const quantity = typeof rawQuantity === 'number'
+    ? rawQuantity
+    : typeof rawQuantity === 'string' && /^\d+$/.test(rawQuantity) ? Number(rawQuantity) : Number.NaN;
+  if (!purchaseOrderLineId || !Number.isSafeInteger(quantity) || quantity <= 0) {
     res.status(400).json({ error: 'purchaseOrderLineId and a positive whole-number quantity are required' });
     return;
   }
@@ -317,11 +321,28 @@ app.post('/api/v1/receipts', requireAuth, requireCentralStore, asyncHandler(asyn
 
   let units: ReceiptUnitInput[] = [];
   if (line.product.tracking === 'SERIAL') {
-    if (!Array.isArray(req.body?.units) || req.body.units.length !== quantity) {
+    let rawUnits: unknown = req.body?.units;
+    if (!Array.isArray(rawUnits) && typeof req.body?.primarySerials === 'string') {
+      const primaryValues = req.body.primarySerials.split(/\r?\n/).map((value: string) => value.trim());
+      const secondaryValues = typeof req.body.secondarySerials === 'string'
+        ? req.body.secondarySerials.split(/\r?\n/).map((value: string) => value.trim())
+        : [];
+      while (primaryValues.length > 0 && primaryValues[primaryValues.length - 1] === '') primaryValues.pop();
+      while (secondaryValues.length > 0 && secondaryValues[secondaryValues.length - 1] === '') secondaryValues.pop();
+      if (secondaryValues.length > quantity) {
+        res.status(400).json({ error: 'secondary IMEI count cannot exceed the received quantity' });
+        return;
+      }
+      rawUnits = primaryValues.map((primary: string, index: number) => ({
+        primary,
+        secondary: secondaryValues[index] || null,
+      }));
+    }
+    if (!Array.isArray(rawUnits) || rawUnits.length !== quantity) {
       res.status(400).json({ error: 'serial-tracked receipts require one unit serial per received unit' });
       return;
     }
-    for (const candidate of req.body.units as unknown[]) {
+    for (const candidate of rawUnits as unknown[]) {
       if (!candidate || typeof candidate !== 'object') {
         res.status(400).json({ error: 'each serial-tracked unit requires a primary serial' });
         return;

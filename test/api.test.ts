@@ -306,6 +306,24 @@ describe('staging API', () => {
     expect(mocks.stockBalanceUpsert.mock.calls[0][0].create).toMatchObject({ qty: 3, siteId: 'site_cs' });
   });
 
+  it('accepts a standard URL-encoded receipt form as a progressive fallback', async () => {
+    staff.role = 'CENTRAL_STORE';
+    mocks.purchaseOrderLineFindFirst.mockResolvedValueOnce({
+      id: 'po_line_1', orderedQty: 5, receivedQty: 0,
+      purchaseOrder: { id: 'po_1', companyId: staff.companyId, siteId: 'site_cs' },
+      product: { id: 'product_1', companyId: staff.companyId, category: 'Accessory', tracking: 'QUANTITY' },
+    });
+    mocks.transactionQueryRaw.mockResolvedValueOnce([{ receivedQty: 2 }]);
+    const agent = request.agent(app);
+    await agent.post('/api/v1/auth/login').send({ email: staff.email, password: 'a-correct-password' }).expect(200);
+
+    const response = await agent.post('/api/v1/receipts').type('form').send({
+      purchaseOrderLineId: 'po_line_1', quantity: '2',
+    }).expect(201);
+
+    expect(response.body.line).toEqual({ id: 'po_line_1', orderedQty: 5, receivedQty: 2, openQty: 3 });
+  });
+
   it('rejects the next receipt when it would take the PO line above its ordered quantity', async () => {
     staff.role = 'CENTRAL_STORE';
     mocks.purchaseOrderLineFindFirst.mockResolvedValueOnce({
