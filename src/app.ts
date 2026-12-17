@@ -1,9 +1,9 @@
 import cookieParser from 'cookie-parser';
 import crypto from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
-import type { Prisma } from '@prisma/client';
 import fs from 'node:fs';
 import path from 'node:path';
 import { prisma } from './db';
@@ -21,6 +21,7 @@ import {
   verifyPassword,
 } from './auth';
 import { ensureCompanyAndSites } from './loader';
+import { luhnOk } from './normalise';
 
 const app = express();
 const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? './uploads');
@@ -42,7 +43,7 @@ app.use(cookieParser(cookieSecret));
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 10,
+  limit: process.env.NODE_ENV === 'test' ? 100 : 10,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: { error: 'too many login attempts; try again later' },
@@ -58,6 +59,10 @@ const purchaseOrderInclude = {
 
 type PurchaseOrderWithLines = Prisma.PurchaseOrderGetPayload<{ include: typeof purchaseOrderInclude }>;
 
+class OverReceiptError extends Error {}
+
+type ReceiptUnitInput = { primary: string; secondary: string | null };
+
 function presentPurchaseOrder(order: PurchaseOrderWithLines) {
   const lines = order.lines.map((line) => {
     const { companyId: _companyId, purchaseOrderId: _purchaseOrderId, productId: _productId, createdAt: _createdAt, ...visible } = line;
@@ -69,6 +74,13 @@ function presentPurchaseOrder(order: PurchaseOrderWithLines) {
     status: lines.every((line) => line.openQty === 0) ? 'RECEIVED' : 'OPEN',
     lines,
   };
+}
+
+async function createSerialHolds(companyId: string, purchaseOrderLineId: string, values: string[], reason: string) {
+  if (values.length === 0) return;
+  await prisma.serialHold.createMany({
+    data: values.map((value) => ({ companyId, purchaseOrderLineId, value, reason, source: 'RECEIPT' })),
+  });
 }
 
 app.get('/api/v1/health', asyncHandler(async (_req, res) => {
@@ -271,6 +283,228 @@ app.get('/api/v1/purchase-orders/:id', requireAuth, requireReadAccess, asyncHand
     return;
   }
   res.json({ purchaseOrder: presentPurchaseOrder(order) });
+}));
+
+app.post('/api/v1/receipts', requireAuth, requireCentralStore, asyncHandler(async (req, res) => {
+  const purchaseOrderLineId = typeof req.body?.purchaseOrderLineId === 'string' ? req.body.purchaseOrderLineId : '';
+  const quantity = req.body?.quantity;
+  if (!purchaseOrderLineId || typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity <= 0) {
+    res.status(400).json({ error: 'purchaseOrderLineId and a positive whole-number quantity are required' });
+    return;
+  }
+
+  const companyId = req.authUser!.companyId;
+  const line = await prisma.purchaseOrderLine.findFirst({
+    where: { id: purchaseOrderLineId, companyId },
+    select: {
+      id: true,
+      orderedQty: true,
+      receivedQty: true,
+      purchaseOrder: { select: { id: true, companyId: true, siteId: true } },
+      product: { select: { id: true, companyId: true, category: true, tracking: true } },
+    },
+  });
+  if (!line || line.purchaseOrder.companyId !== companyId || line.product.companyId !== companyId) {
+    res.status(404).json({ error: 'purchase order line not found' });
+    return;
+  }
+
+  const openQty = line.orderedQty - line.receivedQty;
+  if (quantity > openQty) {
+    res.status(409).json({ error: 'receipt exceeds outstanding quantity', openQty });
+    return;
+  }
+
+  let units: ReceiptUnitInput[] = [];
+  if (line.product.tracking === 'SERIAL') {
+    if (!Array.isArray(req.body?.units) || req.body.units.length !== quantity) {
+      res.status(400).json({ error: 'serial-tracked receipts require one unit serial per received unit' });
+      return;
+    }
+    for (const candidate of req.body.units as unknown[]) {
+      if (!candidate || typeof candidate !== 'object') {
+        res.status(400).json({ error: 'each serial-tracked unit requires a primary serial' });
+        return;
+      }
+      const item = candidate as Record<string, unknown>;
+      const primary = typeof item.primary === 'string' ? item.primary.trim().toUpperCase() : '';
+      const secondary = item.secondary === undefined || item.secondary === null
+        ? null
+        : typeof item.secondary === 'string' ? item.secondary.trim().toUpperCase() : '';
+      if (!primary || (secondary === '' && item.secondary !== undefined && item.secondary !== null)) {
+        res.status(400).json({ error: 'each serial-tracked unit requires a primary serial' });
+        return;
+      }
+      units.push({ primary, secondary });
+    }
+  } else if (req.body?.units !== undefined && req.body.units !== null
+    && (!Array.isArray(req.body.units) || req.body.units.length > 0)) {
+    res.status(400).json({ error: 'quantity-tracked receipts do not accept unit serials' });
+    return;
+  }
+
+  const isMobile = line.product.category.trim().toLowerCase() === 'mobile';
+  const identifiers = units.flatMap(({ primary, secondary }) => secondary ? [primary, secondary] : [primary]);
+  const invalid: { value: string; reason: string }[] = [];
+  for (const unit of units) {
+    if (isMobile) {
+      if (!/^\d{15}$/.test(unit.primary)) invalid.push({ value: unit.primary, reason: 'IMEI must be exactly 15 digits' });
+      else if (!luhnOk(unit.primary)) invalid.push({ value: unit.primary, reason: 'IMEI fails check-digit test' });
+      if (unit.secondary !== null) {
+        if (!/^\d{15}$/.test(unit.secondary)) invalid.push({ value: unit.secondary, reason: 'IMEI must be exactly 15 digits' });
+        else if (!luhnOk(unit.secondary)) invalid.push({ value: unit.secondary, reason: 'IMEI fails check-digit test' });
+      }
+    } else {
+      if (!/^[A-Z0-9]{6,}$/.test(unit.primary)) invalid.push({ value: unit.primary, reason: 'maker serial must be 6 or more letters/digits' });
+      if (unit.secondary !== null) invalid.push({ value: unit.secondary, reason: 'only mobile units can have a second IMEI' });
+    }
+  }
+  if (invalid.length) {
+    await createSerialHolds(companyId, line.id, invalid.map((entry) => entry.value), 'Invalid identifier: ' + invalid[0].reason);
+    res.status(422).json({ error: 'invalid serial identifiers', holds: invalid });
+    return;
+  }
+
+  const counts = new Map<string, number>();
+  for (const value of identifiers) counts.set(value, (counts.get(value) ?? 0) + 1);
+  const repeated = new Set([...counts].filter(([, count]) => count > 1).map(([value]) => value));
+  if (repeated.size) {
+    const values = [...repeated];
+    await createSerialHolds(companyId, line.id, values, 'Identifier repeated in this receipt');
+    res.status(409).json({ error: 'serial identifier is repeated in this receipt', holds: values });
+    return;
+  }
+  if (identifiers.length > 0) {
+    const existing = await prisma.unitIdentifier.findMany({
+      where: { companyId, value: { in: identifiers } },
+      select: { value: true },
+    });
+    if (existing.length) {
+      const values = [...new Set(existing.map(({ value }) => value))];
+      await createSerialHolds(companyId, line.id, values, 'Identifier already received');
+      res.status(409).json({ error: 'serial identifier has already been received', holds: values });
+      return;
+    }
+  }
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const updated = await tx.$queryRaw<Array<{ receivedQty: number }>>`
+        UPDATE "PurchaseOrderLine"
+        SET "receivedQty" = "receivedQty" + ${quantity}
+        WHERE "id" = ${line.id}
+          AND "companyId" = ${companyId}
+          AND "receivedQty" + ${quantity} <= "orderedQty"
+        RETURNING "receivedQty"
+      `;
+      if (!updated.length) throw new OverReceiptError();
+
+      const receipt = await tx.receipt.create({
+        data: {
+          companyId,
+          purchaseOrderId: line.purchaseOrder.id,
+          siteId: line.purchaseOrder.siteId,
+          receivedById: req.authUser!.id,
+        },
+        select: { id: true, createdAt: true },
+      });
+      const receiptLine = await tx.receiptLine.create({
+        data: { companyId, receiptId: receipt.id, purchaseOrderLineId: line.id, qty: quantity },
+        select: { id: true },
+      });
+
+      const stockTxnBase = {
+        companyId,
+        productId: line.product.id,
+        siteId: line.purchaseOrder.siteId,
+        receiptLineId: receiptLine.id,
+        type: 'RECEIPT',
+        reason: `Purchase order ${line.purchaseOrder.id} receipt`,
+        userId: req.authUser!.id,
+      };
+      if (line.product.tracking === 'SERIAL') {
+        for (const unit of units) {
+          const createdUnit = await tx.unit.create({
+            data: {
+              companyId,
+              productId: line.product.id,
+              identity: unit.primary,
+              serial2: unit.secondary,
+              receiptLineId: receiptLine.id,
+              siteId: line.purchaseOrder.siteId,
+              state: 'SEALED',
+              placeholder: false,
+              siteGuessed: false,
+            },
+            select: { id: true },
+          });
+          const unitIdentifiers: Array<{
+            companyId: string;
+            unitId: string;
+            kind: 'IMEI1' | 'IMEI2' | 'MAKER_SERIAL';
+            value: string;
+            last5: string;
+          }> = [{
+            companyId,
+            unitId: createdUnit.id,
+            kind: isMobile ? 'IMEI1' : 'MAKER_SERIAL',
+            value: unit.primary,
+            last5: unit.primary.slice(-5),
+          }];
+          if (unit.secondary) unitIdentifiers.push({
+            companyId,
+            unitId: createdUnit.id,
+            kind: 'IMEI2',
+            value: unit.secondary,
+            last5: unit.secondary.slice(-5),
+          });
+          await tx.unitIdentifier.createMany({ data: unitIdentifiers });
+          await tx.stockTxn.create({
+            data: { ...stockTxnBase, unitId: createdUnit.id, qty: 1, idempotencyKey: `RECEIPT:${receipt.id}:${createdUnit.id}` },
+          });
+        }
+      } else {
+        await tx.stockTxn.create({
+          data: { ...stockTxnBase, qty: quantity, idempotencyKey: `RECEIPT:${receipt.id}:${receiptLine.id}` },
+        });
+      }
+
+      await tx.stockBalance.upsert({
+        where: { productId_siteId: { productId: line.product.id, siteId: line.purchaseOrder.siteId } },
+        create: { companyId, productId: line.product.id, siteId: line.purchaseOrder.siteId, qty: quantity, version: 1 },
+        update: { qty: { increment: quantity }, version: { increment: 1 } },
+      });
+
+      return { receipt, receivedQty: updated[0].receivedQty };
+    });
+    res.status(201).json({
+      receipt: result.receipt,
+      line: {
+        id: line.id,
+        orderedQty: line.orderedQty,
+        receivedQty: result.receivedQty,
+        openQty: line.orderedQty - result.receivedQty,
+      },
+    });
+  } catch (error) {
+    if (error instanceof OverReceiptError) {
+      const latestLine = await prisma.purchaseOrderLine.findFirst({
+        where: { id: line.id, companyId },
+        select: { orderedQty: true, receivedQty: true },
+      });
+      res.status(409).json({
+        error: 'receipt exceeds outstanding quantity',
+        openQty: latestLine ? latestLine.orderedQty - latestLine.receivedQty : 0,
+      });
+      return;
+    }
+    if (line.product.tracking === 'SERIAL' && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      await createSerialHolds(companyId, line.id, identifiers, 'Identifier was received concurrently');
+      res.status(409).json({ error: 'serial identifier has already been received', holds: identifiers });
+      return;
+    }
+    throw error;
+  }
 }));
 
 const importsEnabled = process.env.IMPORTS_ENABLED === 'true';

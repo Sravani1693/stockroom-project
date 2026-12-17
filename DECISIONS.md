@@ -11,3 +11,5 @@
 | D8 | Blank category inferred from model text and serials, stated in report | About 163 rows. |
 | D9 | Re-load safety: ledger idempotency key `OPEN:<product>:<site>` / `OPEN:<serial>`, createMany skipDuplicates | R40 / acceptance 7. |
 | D10 | Company id on every table; auth/company-from-login comes with the login task | R3 / A.2. |
+| D11 | A PO line may be received in multiple partial deliveries; each delivery updates received quantity and leaves open quantity = ordered minus received. Reject any delivery that would make received quantity exceed ordered quantity, including concurrent receipts. | BRD R15 says part delivery is normal; R16 says over-receipt is not allowed. |
+| D12 | Each received serial-tracked unit must include its primary serial; mobile units may include a second IMEI. Reject serials already recorded for the company. | BRD R17 (serial capture; dual-SIM has two IMEIs) and R28 (a serial cannot be received twice). |
