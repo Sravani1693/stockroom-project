@@ -11,7 +11,11 @@ const mocks = vi.hoisted(() => ({
   productFindMany: vi.fn(),
   productFindFirst: vi.fn(),
   siteFindMany: vi.fn(),
+  siteFindFirst: vi.fn(),
   stockBalanceFindMany: vi.fn(),
+  purchaseOrderCreate: vi.fn(),
+  purchaseOrderFindMany: vi.fn(),
+  purchaseOrderFindFirst: vi.fn(),
 }));
 
 vi.mock('../src/db', () => ({
@@ -24,8 +28,13 @@ vi.mock('../src/db', () => ({
       deleteMany: mocks.sessionDeleteMany,
     },
     product: { findMany: mocks.productFindMany, findFirst: mocks.productFindFirst },
-    site: { findMany: mocks.siteFindMany },
+    site: { findMany: mocks.siteFindMany, findFirst: mocks.siteFindFirst },
     stockBalance: { findMany: mocks.stockBalanceFindMany },
+    purchaseOrder: {
+      create: mocks.purchaseOrderCreate,
+      findMany: mocks.purchaseOrderFindMany,
+      findFirst: mocks.purchaseOrderFindFirst,
+    },
   },
 }));
 
@@ -37,7 +46,7 @@ describe('staging API', () => {
     email: string;
     name: string;
     passwordHash: string;
-    role: 'VIEWER';
+    role: 'VIEWER' | 'CENTRAL_STORE';
     active: boolean;
     company: { slug: string };
   };
@@ -79,7 +88,12 @@ describe('staging API', () => {
       { id: 'site_cs', code: 'CS', name: 'Central Store' },
       { id: 'site_hz', code: 'HZ', name: 'Hazratganj' },
     ]);
+    mocks.siteFindFirst.mockResolvedValue({ id: 'site_cs' });
     mocks.stockBalanceFindMany.mockResolvedValue([{ siteId: 'site_cs', qty: 4 }]);
+    mocks.purchaseOrderCreate.mockReset();
+    mocks.purchaseOrderFindMany.mockResolvedValue([]);
+    mocks.purchaseOrderFindFirst.mockResolvedValue(null);
+    staff.role = 'VIEWER';
   });
 
   it('returns OK when PostgreSQL responds and 503 when it does not', async () => {
@@ -158,5 +172,78 @@ describe('staging API', () => {
     await agent.post('/api/v1/auth/login').send({ email: staff.email, password: 'a-correct-password' }).expect(200);
     await agent.post('/api/v1/auth/logout').expect(204);
     expect(mocks.sessionDeleteMany).toHaveBeenCalledWith({ where: { tokenHash: expect.any(String) } });
+  });
+
+  it('creates a company-scoped purchase order and returns each line open quantity', async () => {
+    staff.role = 'CENTRAL_STORE';
+    mocks.productFindMany.mockResolvedValueOnce([{ id: 'product_1' }]);
+    mocks.purchaseOrderCreate.mockResolvedValueOnce({
+      id: 'po_1',
+      companyId: staff.companyId,
+      supplierName: 'Gomti Infotech',
+      siteId: 'site_cs',
+      createdById: staff.id,
+      createdAt: new Date('2026-12-17T10:00:00.000Z'),
+      site: { id: 'site_cs', code: 'CS', name: 'Central Store' },
+      lines: [{
+        id: 'po_line_1', companyId: staff.companyId, purchaseOrderId: 'po_1', productId: 'product_1',
+        orderedQty: 5, receivedQty: 0, createdAt: new Date('2026-12-17T10:00:00.000Z'),
+        product: { id: 'product_1', brand: 'StockRoom Demo', category: 'Accessory', name: 'Demo Charger B', tracking: 'QUANTITY' },
+      }],
+    });
+    const agent = request.agent(app);
+    await agent.post('/api/v1/auth/login').send({ email: staff.email, password: 'a-correct-password' }).expect(200);
+    const response = await agent.post('/api/v1/purchase-orders').send({
+      supplierName: 'Gomti Infotech',
+      siteId: 'site_cs',
+      companyId: 'other_company',
+      lines: [{ productId: 'product_1', orderedQty: 5 }],
+    }).expect(201);
+
+    expect(response.body.purchaseOrder).toMatchObject({
+      id: 'po_1', supplierName: 'Gomti Infotech', status: 'OPEN',
+      lines: [{ id: 'po_line_1', orderedQty: 5, receivedQty: 0, openQty: 5 }],
+    });
+    expect(mocks.purchaseOrderCreate.mock.calls[0][0].data).toMatchObject({
+      companyId: staff.companyId,
+      createdById: staff.id,
+      lines: { create: [{ companyId: staff.companyId, productId: 'product_1', orderedQty: 5 }] },
+    });
+  });
+
+  it('lists and reads only purchase orders belonging to the authenticated company', async () => {
+    const order = {
+      id: 'po_1', companyId: staff.companyId, supplierName: 'Gomti Infotech', siteId: 'site_cs', createdById: staff.id,
+      createdAt: new Date('2026-12-17T10:00:00.000Z'),
+      site: { id: 'site_cs', code: 'CS', name: 'Central Store' },
+      lines: [{
+        id: 'po_line_1', companyId: staff.companyId, purchaseOrderId: 'po_1', productId: 'product_1',
+        orderedQty: 5, receivedQty: 3, createdAt: new Date('2026-12-17T10:00:00.000Z'),
+        product: { id: 'product_1', brand: 'StockRoom Demo', category: 'Accessory', name: 'Demo Charger B', tracking: 'QUANTITY' },
+      }],
+    };
+    mocks.purchaseOrderFindMany.mockResolvedValue([order]);
+    mocks.purchaseOrderFindFirst.mockResolvedValueOnce(order);
+    const agent = request.agent(app);
+    await agent.post('/api/v1/auth/login').send({ email: staff.email, password: 'a-correct-password' }).expect(200);
+    const list = await agent.get('/api/v1/purchase-orders').expect(200);
+    expect(list.body.purchaseOrders[0].lines[0].openQty).toBe(2);
+    expect(mocks.purchaseOrderFindMany.mock.calls[0][0].where.companyId).toBe(staff.companyId);
+
+    const detail = await agent.get('/api/v1/purchase-orders/po_1').expect(200);
+    expect(detail.body.purchaseOrder.status).toBe('OPEN');
+    expect(mocks.purchaseOrderFindFirst.mock.calls[0][0].where).toEqual({ id: 'po_1', companyId: staff.companyId });
+
+    await agent.get('/api/v1/purchase-orders/foreign_po').expect(404, { error: 'purchase order not found' });
+  });
+
+  it('keeps purchase-order reads available to viewers but blocks PO creation', async () => {
+    const agent = request.agent(app);
+    await agent.post('/api/v1/auth/login').send({ email: staff.email, password: 'a-correct-password' }).expect(200);
+    await agent.get('/api/v1/purchase-orders').expect(200);
+    await agent.post('/api/v1/purchase-orders').send({
+      supplierName: 'Gomti Infotech', siteId: 'site_cs', lines: [{ productId: 'product_1', orderedQty: 5 }],
+    }).expect(403, { error: 'central store access required' });
+    expect(mocks.purchaseOrderCreate).not.toHaveBeenCalled();
   });
 });

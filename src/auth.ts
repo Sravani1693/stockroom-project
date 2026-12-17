@@ -102,9 +102,17 @@ export const requireAuth: RequestHandler = asyncHandler(async (req, res, next) =
   next();
 });
 
-export const requireViewer: RequestHandler = (req, res, next) => {
-  if (!req.authUser || req.authUser.role !== 'VIEWER') {
-    res.status(403).json({ error: 'viewer access required' });
+export const requireReadAccess: RequestHandler = (req, res, next) => {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'authentication required' });
+    return;
+  }
+  next();
+};
+
+export const requireCentralStore: RequestHandler = (req, res, next) => {
+  if (req.authUser?.role !== 'CENTRAL_STORE') {
+    res.status(403).json({ error: 'central store access required' });
     return;
   }
   next();

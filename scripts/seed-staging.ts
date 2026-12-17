@@ -1,7 +1,7 @@
 import argon2 from 'argon2';
 import { prisma } from '../src/db';
 
-type StagingAccount = { name: string; email: string; password: string };
+type StagingAccount = { name: string; email: string; password: string; role: 'VIEWER' | 'CENTRAL_STORE' };
 
 function readAccounts(): StagingAccount[] {
   const raw = process.env.STAGING_USERS_JSON;
@@ -17,10 +17,15 @@ function readAccounts(): StagingAccount[] {
     const name = typeof candidate.name === 'string' ? candidate.name.trim() : '';
     const email = typeof candidate.email === 'string' ? candidate.email.trim().toLowerCase() : '';
     const password = typeof candidate.password === 'string' ? candidate.password : '';
+    const roleValue: unknown = candidate.role === undefined ? 'VIEWER' : candidate.role;
     if (!name || name.length > 100 || !/^\S+@\S+\.\S+$/.test(email) || email.length > 254 || password.length < 12 || password.length > 200) {
       throw new Error('Each staging account needs a name, valid email, and password of 12–200 characters');
     }
-    return { name, email, password };
+    if (roleValue !== 'VIEWER' && roleValue !== 'CENTRAL_STORE') {
+      throw new Error('Each staging account role must be VIEWER or CENTRAL_STORE');
+    }
+    const role = roleValue as StagingAccount['role'];
+    return { name, email, password, role };
   });
   if (new Set(accounts.map((account) => account.email)).size !== accounts.length) {
     throw new Error('STAGING_USERS_JSON contains duplicate email addresses');
@@ -122,7 +127,7 @@ async function seed(): Promise<void> {
         data: {
           name: account.name,
           active: true,
-          role: 'VIEWER',
+          role: account.role,
           ...(!passwordMatches ? { passwordHash: await argon2.hash(account.password, { type: argon2.argon2id }) } : {}),
         },
       });
@@ -135,12 +140,12 @@ async function seed(): Promise<void> {
         name: account.name,
         email: account.email,
         passwordHash,
-        role: 'VIEWER',
+        role: account.role,
       },
     });
   }
 
-  console.log('Staging sample data and ' + accounts.length + ' viewer account(s) are ready.');
+  console.log('Staging sample data and ' + accounts.length + ' account(s) are ready.');
 }
 
 seed()
