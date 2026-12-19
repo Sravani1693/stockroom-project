@@ -1,6 +1,6 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 
-type Staff = { id: string; name: string; email: string; role: 'VIEWER' };
+type Staff = { id: string; name: string; email: string; role: 'VIEWER' | 'CENTRAL_STORE' };
 type Product = {
   id: string;
   brand: string;
@@ -17,6 +17,20 @@ type StockResult = {
   product: Pick<Product, 'id' | 'brand' | 'category' | 'name' | 'tracking'>;
   sites: StockLocation[];
 };
+type PurchaseOrderLine = {
+  id: string;
+  orderedQty: number;
+  receivedQty: number;
+  openQty: number;
+  product: Pick<Product, 'id' | 'brand' | 'category' | 'name' | 'tracking'>;
+};
+type PurchaseOrder = {
+  id: string;
+  supplierName: string;
+  status: 'OPEN' | 'RECEIVED';
+  site: Pick<StockLocation, 'id' | 'code' | 'name'>;
+  lines: PurchaseOrderLine[];
+};
 
 async function readJson<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => ({}));
@@ -25,6 +39,356 @@ async function readJson<T>(response: Response): Promise<T> {
     throw new Error(message);
   }
   return body as T;
+}
+
+type PurchaseOrdersViewProps = {
+  staff: Staff;
+  orders: PurchaseOrder[];
+  loading: boolean;
+  error: string;
+  selectedOrderId: string;
+  onSelectOrder: (id: string) => void;
+  onReceiptSaved: (orderId: string, lineId: string, receivedQty: number, openQty: number) => void;
+};
+
+function serialLines(value: string): string[] {
+  const lines = value.split(/\r?\n/).map((line) => line.trim());
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+
+function PurchaseOrdersView({
+  staff,
+  orders,
+  loading,
+  error,
+  selectedOrderId,
+  onSelectOrder,
+  onReceiptSaved,
+}: PurchaseOrdersViewProps) {
+  const selectedOrder = orders.find((order) => order.id === selectedOrderId);
+  const [receivingLineId, setReceivingLineId] = useState('');
+  const [quantity, setQuantity] = useState('1');
+  const [primarySerials, setPrimarySerials] = useState('');
+  const [secondarySerials, setSecondarySerials] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [receiptError, setReceiptError] = useState('');
+  const [receiptFieldError, setReceiptFieldError] = useState<'quantity' | 'serials' | null>(null);
+  const [nativeInvalidFields, setNativeInvalidFields] = useState<string[]>([]);
+  const [receiptNotice, setReceiptNotice] = useState('');
+  const quantityRef = useRef<HTMLInputElement>(null);
+  const serialsRef = useRef<HTMLTextAreaElement>(null);
+  const receivingLine = selectedOrder?.lines.find((line) => line.id === receivingLineId);
+  const isCentralStore = staff.role === 'CENTRAL_STORE';
+
+  useEffect(() => {
+    setReceivingLineId('');
+    setQuantity('1');
+    setPrimarySerials('');
+    setSecondarySerials('');
+    setReceiptError('');
+    setReceiptNotice('');
+    setReceiptFieldError(null);
+  }, [selectedOrderId]);
+
+  function updateNativeInvalidField(field: HTMLInputElement | HTMLTextAreaElement) {
+    const invalid = field.matches(':user-invalid');
+    setNativeInvalidFields((current) => invalid
+      ? current.includes(field.id) ? current : [...current, field.id]
+      : current.filter((id) => id !== field.id));
+  }
+
+  function showReceiptError(message: string, field: 'quantity' | 'serials') {
+    setReceiptError(message);
+    setReceiptFieldError(field);
+    window.requestAnimationFrame(() => {
+      if (field === 'quantity') quantityRef.current?.focus();
+      else serialsRef.current?.focus();
+    });
+  }
+
+  async function handleReceipt(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!receivingLine || !selectedOrder) return;
+    const receivedQty = Number(quantity);
+    if (!Number.isSafeInteger(receivedQty) || receivedQty < 1 || receivedQty > receivingLine.openQty) {
+      showReceiptError(`Enter a whole number from 1 to ${receivingLine.openQty}.`, 'quantity');
+      return;
+    }
+
+    let units: { primary: string; secondary?: string }[] | undefined;
+    if (receivingLine.product.tracking === 'SERIAL') {
+      const primary = serialLines(primarySerials);
+      const secondary = serialLines(secondarySerials);
+      if (primary.some((serial) => !serial) || primary.length !== receivedQty) {
+        showReceiptError(`Enter exactly ${receivedQty} primary serial${receivedQty === 1 ? '' : 's'}, one per line.`, 'serials');
+        return;
+      }
+      if (secondary.length > receivedQty) {
+        showReceiptError(`Enter no more than ${receivedQty} secondary IMEIs, in the same order as the primary serials.`, 'serials');
+        return;
+      }
+      units = primary.map((serial, index) => ({
+        primary: serial,
+        ...(secondary[index] ? { secondary: secondary[index] } : {}),
+      }));
+    }
+
+    setReceiptError('');
+    setReceiptFieldError(null);
+    setReceiptNotice('');
+    setSubmitting(true);
+    try {
+      const response = await fetch('/api/v1/receipts', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          purchaseOrderLineId: receivingLine.id,
+          quantity: receivedQty,
+          ...(units ? { units } : {}),
+        }),
+      });
+      const body = await response.json().catch(() => ({})) as {
+        error?: string;
+        openQty?: number;
+        holds?: { value: string; reason: string }[];
+        line?: { receivedQty: number; openQty: number };
+      };
+      if (!response.ok) {
+        if (typeof body.openQty === 'number') {
+          onReceiptSaved(selectedOrder.id, receivingLine.id, receivingLine.orderedQty - body.openQty, body.openQty);
+        }
+        const holdDetails = body.holds?.map((hold) => `${hold.value}: ${hold.reason}`).join(' · ');
+        const message = [body.error ?? 'Could not save this receipt.', holdDetails].filter(Boolean).join(' — ');
+        showReceiptError(message, body.error?.includes('serial') ? 'serials' : 'quantity');
+        return;
+      }
+      if (!body.line) throw new Error('Receipt saved but the updated purchase-order line was not returned.');
+      onReceiptSaved(selectedOrder.id, receivingLine.id, body.line.receivedQty, body.line.openQty);
+      setReceiptNotice(`Received ${receivedQty} ${receivedQty === 1 ? 'unit' : 'units'}. ${body.line.openQty} still open on this line.`);
+      setQuantity('1');
+      setPrimarySerials('');
+      setSecondarySerials('');
+      setNativeInvalidFields([]);
+      if (body.line.openQty === 0) setReceivingLineId('');
+    } catch (submitError) {
+      showReceiptError(submitError instanceof Error ? submitError.message : 'Could not save this receipt.', 'quantity');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <section className="purchase-orders-page" aria-labelledby="purchase-orders-title">
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">ZENMARK DIGITAL</div>
+          <h1 id="purchase-orders-title">Purchase orders</h1>
+          <p>Receive supplier deliveries and see what remains open on each order.</p>
+        </div>
+        <div className="summary-chip"><span className="summary-icon" aria-hidden="true">↙</span><span><strong>{orders.length}</strong><small>orders shown</small></span></div>
+      </div>
+
+      {error && <p className="inline-error" role="alert">{error}</p>}
+      <div className="purchase-order-layout">
+        <section className="panel purchase-order-list" aria-labelledby="purchase-order-list-title">
+          <div className="panel-header">
+            <div><h2 id="purchase-order-list-title">Order list</h2><p>Select an order to review its lines.</p></div>
+            <span className="panel-count">{loading ? '…' : orders.length}</span>
+          </div>
+          <div className="purchase-order-items">
+            {loading && orders.length === 0 && <p className="list-message">Loading purchase orders…</p>}
+            {!loading && !error && orders.length === 0 && <p className="list-message">No purchase orders to show yet.</p>}
+            {orders.map((order) => {
+              const openLines = order.lines.filter((line) => line.openQty > 0).length;
+              return (
+                <button
+                  type="button"
+                  key={order.id}
+                  className={'purchase-order-row' + (selectedOrderId === order.id ? ' selected' : '')}
+                  onClick={() => onSelectOrder(order.id)}
+                  aria-pressed={selectedOrderId === order.id}
+                >
+                  <span className="po-row-copy">
+                    <strong>{order.supplierName}</strong>
+                    <small>{order.site.code} · {order.site.name} · PO-{order.id.slice(-6).toUpperCase()}</small>
+                  </span>
+                  <span className={'po-status' + (order.status === 'RECEIVED' ? ' complete' : '')}>
+                    {openLines === 0 ? 'Received' : `${openLines} open ${openLines === 1 ? 'line' : 'lines'}`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="panel-footer">Purchase orders and receiving are scoped to Zenmark Digital.</div>
+        </section>
+
+        <section className="panel purchase-order-detail" aria-labelledby="purchase-order-detail-title">
+          {!selectedOrder && (
+            <div className="empty-stock">
+              <span className="empty-mark" aria-hidden="true">↙</span>
+              <h2 id="purchase-order-detail-title">Select a purchase order</h2>
+              <p>Choose an order from the list to see ordered, received, and open quantities.</p>
+            </div>
+          )}
+          {selectedOrder && (
+            <>
+              <div className="panel-header po-detail-header">
+                <div>
+                  <div className="eyebrow">PO-{selectedOrder.id.slice(-6).toUpperCase()} · {selectedOrder.site.code}</div>
+                  <h2 id="purchase-order-detail-title">{selectedOrder.supplierName}</h2>
+                  <p>{selectedOrder.site.name} · {selectedOrder.status === 'RECEIVED' ? 'Fully received' : 'Receiving in progress'}</p>
+                </div>
+                <span className={'po-status' + (selectedOrder.status === 'RECEIVED' ? ' complete' : '')}>{selectedOrder.status === 'RECEIVED' ? 'Received' : 'Open'}</span>
+              </div>
+              <div className="po-table-wrap" tabIndex={0} role="region" aria-labelledby="po-lines-caption">
+                <table className="po-lines-table">
+                  <caption id="po-lines-caption" className="visually-hidden">Purchase order item quantities</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Item</th>
+                      <th scope="col">Ordered</th>
+                      <th scope="col">Received</th>
+                      <th scope="col">Open</th>
+                      {isCentralStore && <th scope="col">Action</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedOrder.lines.map((line) => (
+                      <tr key={line.id}>
+                        <th scope="row" data-label="Item">
+                          <span className="po-item-name">{line.product.name}</span>
+                          <span className="po-item-meta">{line.product.brand} · {line.product.tracking === 'SERIAL' ? 'Serial tracked' : 'Quantity tracked'}</span>
+                        </th>
+                        <td data-label="Ordered">{line.orderedQty}</td>
+                        <td data-label="Received">{line.receivedQty}</td>
+                        <td data-label="Open"><strong className={line.openQty > 0 ? 'open-quantity' : 'closed-quantity'}>{line.openQty}</strong></td>
+                        {isCentralStore && (
+                          <td data-label="Action">
+                            {line.openQty > 0 ? (
+                              <button
+                                className="inline-action-button"
+                                type="button"
+                                onClick={() => {
+                                  setReceivingLineId(line.id);
+                                  setQuantity('1');
+                                  setPrimarySerials('');
+                                  setSecondarySerials('');
+                                  setReceiptError('');
+                                  setReceiptNotice('');
+                                  setReceiptFieldError(null);
+                                }}
+                              >
+                                Receive units
+                              </button>
+                            ) : <span className="line-complete">Complete</span>}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {receiptNotice && <p className="receipt-notice" role="status">{receiptNotice}</p>}
+              {receivingLine && isCentralStore && (
+                <section className="receipt-editor" aria-labelledby="receipt-form-title">
+                  <div className="receipt-editor-heading">
+                    <div><h3 id="receipt-form-title">Receive {receivingLine.product.name}</h3><p>{receivingLine.openQty} still open · delivery to {selectedOrder.site.name}</p></div>
+                    <button type="button" className="close-receipt-button" onClick={() => setReceivingLineId('')}>Cancel</button>
+                  </div>
+                  <form method="POST" action="/api/v1/receipts" onSubmit={handleReceipt} onInvalidCapture={(event) => updateNativeInvalidField(event.target as HTMLInputElement | HTMLTextAreaElement)} aria-labelledby="receipt-form-title">
+                    <input type="hidden" name="purchaseOrderLineId" value={receivingLine.id} />
+                    <div className="receipt-form-fields">
+                      <div className="receipt-field">
+                        <label htmlFor="receipt-quantity">Units received <span aria-hidden="true">*</span></label>
+                        <input
+                          ref={quantityRef}
+                          id="receipt-quantity"
+                          name="quantity"
+                          type="number"
+                          min="1"
+                          max={receivingLine.openQty}
+                          step="1"
+                          value={quantity}
+                          required
+                          aria-invalid={receiptFieldError === 'quantity' || nativeInvalidFields.includes('receipt-quantity')}
+                          aria-describedby={`receipt-quantity-hint${receiptFieldError === 'quantity' ? ' receipt-form-error' : ''}`}
+                          onInput={(event) => {
+                            setQuantity(event.currentTarget.value);
+                            updateNativeInvalidField(event.currentTarget);
+                            setReceiptError('');
+                            setReceiptFieldError(null);
+                          }}
+                          onBlur={(event) => updateNativeInvalidField(event.currentTarget)}
+                        />
+                        <p id="receipt-quantity-hint" className="field-hint">Enter a whole number from 1 to {receivingLine.openQty}.</p>
+                      </div>
+                      {receivingLine.product.tracking === 'SERIAL' && (
+                        <>
+                          <div className="receipt-field receipt-field-wide">
+                            <label htmlFor="receipt-primary-serials">Primary serials / IMEI 1 <span aria-hidden="true">*</span></label>
+                            <p id="receipt-primary-hint" className="field-hint">Scan or paste one primary serial per unit, one per line.</p>
+                            <textarea
+                              ref={serialsRef}
+                              id="receipt-primary-serials"
+                              name="primarySerials"
+                              rows={Math.min(Math.max(Number(quantity) || 1, 2), 5)}
+                              value={primarySerials}
+                              required
+                              autoCapitalize="characters"
+                              spellCheck={false}
+                              aria-invalid={receiptFieldError === 'serials' || nativeInvalidFields.includes('receipt-primary-serials')}
+                              aria-describedby={`receipt-primary-hint${receiptFieldError === 'serials' ? ' receipt-form-error' : ''}`}
+                              onInput={(event) => {
+                                setPrimarySerials(event.currentTarget.value);
+                                updateNativeInvalidField(event.currentTarget);
+                                setReceiptError('');
+                                setReceiptFieldError(null);
+                              }}
+                              onBlur={(event) => updateNativeInvalidField(event.currentTarget)}
+                            />
+                          </div>
+                          {receivingLine.product.category.toLowerCase() === 'mobile' && (
+                            <div className="receipt-field receipt-field-wide">
+                              <label htmlFor="receipt-secondary-serials">Secondary IMEIs (if present)</label>
+                              <p id="receipt-secondary-hint" className="field-hint">For dual-SIM phones, add IMEI 2 in the matching line. Leave a blank line for a single-SIM unit.</p>
+                              <textarea
+                                id="receipt-secondary-serials"
+                                name="secondarySerials"
+                                rows={Math.min(Math.max(Number(quantity) || 1, 2), 5)}
+                                value={secondarySerials}
+                                autoCapitalize="characters"
+                                spellCheck={false}
+                                aria-describedby="receipt-secondary-hint"
+                                onInput={(event) => {
+                                  setSecondarySerials(event.currentTarget.value);
+                                  setReceiptError('');
+                                  setReceiptFieldError(null);
+                                }}
+                              />
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {receiptError && <p className="receipt-error" id="receipt-form-error" role="alert">{receiptError}</p>}
+                    <div className="receipt-form-footer">
+                      <p>Each receipt is checked against the remaining ordered quantity before stock is updated.</p>
+                      <button className="primary-button receipt-submit" type="submit" disabled={submitting}>
+                        {submitting ? 'Saving receipt…' : 'Save receipt'}
+                      </button>
+                    </div>
+                  </form>
+                </section>
+              )}
+              {!isCentralStore && <div className="read-only-note">View only · Central Store staff record receipts.</div>}
+            </>
+          )}
+        </section>
+      </div>
+    </section>
+  );
 }
 
 function App() {
@@ -38,6 +402,11 @@ function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [productsLoading, setProductsLoading] = useState(false);
   const [productsError, setProductsError] = useState('');
+  const [activeSection, setActiveSection] = useState<'inventory' | 'purchase-orders'>('inventory');
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [purchaseOrdersLoading, setPurchaseOrdersLoading] = useState(false);
+  const [purchaseOrdersError, setPurchaseOrdersError] = useState('');
+  const [selectedOrderId, setSelectedOrderId] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [stock, setStock] = useState<StockResult | null>(null);
   const [stockLoading, setStockLoading] = useState(false);
@@ -102,6 +471,40 @@ function App() {
     return () => controller.abort();
   }, [staff, selectedId]);
 
+  useEffect(() => {
+    if (!staff) {
+      setPurchaseOrders([]);
+      setSelectedOrderId('');
+      return;
+    }
+    const controller = new AbortController();
+    setPurchaseOrdersLoading(true);
+    setPurchaseOrdersError('');
+    fetch('/api/v1/purchase-orders', { credentials: 'same-origin', signal: controller.signal })
+      .then(readJson<{ purchaseOrders: PurchaseOrder[] }>)
+      .then((body) => {
+        setPurchaseOrders(body.purchaseOrders);
+        setSelectedOrderId((current) => body.purchaseOrders.some((order) => order.id === current)
+          ? current
+          : body.purchaseOrders[0]?.id ?? '');
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setPurchaseOrdersError(error instanceof Error ? error.message : 'Could not load purchase orders.');
+        setPurchaseOrders([]);
+      })
+      .finally(() => { if (!controller.signal.aborted) setPurchaseOrdersLoading(false); });
+    return () => controller.abort();
+  }, [staff]);
+
+  function handleReceiptSaved(orderId: string, lineId: string, receivedQty: number, openQty: number) {
+    setPurchaseOrders((current) => current.map((order) => {
+      if (order.id !== orderId) return order;
+      const lines = order.lines.map((line) => line.id === lineId ? { ...line, receivedQty, openQty } : line);
+      return { ...order, lines, status: lines.every((line) => line.openQty === 0) ? 'RECEIVED' : 'OPEN' };
+    }));
+  }
+
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLoginError('');
@@ -129,7 +532,10 @@ function App() {
       await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin' });
     } finally {
       setStaff(null);
+      setActiveSection('inventory');
       setProducts([]);
+      setPurchaseOrders([]);
+      setSelectedOrderId('');
       setSelectedId('');
       setStock(null);
       setLoggingOut(false);
@@ -192,6 +598,14 @@ function App() {
     <div className="app-shell">
       <header className="topbar">
         <a className="wordmark" href="/" aria-label="StockRoom home"><span className="wordmark-icon">S</span>StockRoom</a>
+        <nav className="section-nav" aria-label="Main sections">
+          <button type="button" onClick={() => setActiveSection('inventory')} aria-pressed={activeSection === 'inventory'}>
+            Stock overview
+          </button>
+          <button type="button" onClick={() => setActiveSection('purchase-orders')} aria-pressed={activeSection === 'purchase-orders'}>
+            Purchase orders
+          </button>
+        </nav>
         <div className="topbar-right">
           <span className="environment-pill"><span className="status-dot" /> STAGING</span>
           <span className="user-name">{staff.name}</span>
@@ -201,6 +615,8 @@ function App() {
         </div>
       </header>
       <main className="inventory-main">
+        {activeSection === 'inventory' ? (
+          <>
         <div className="page-heading">
           <div>
             <div className="eyebrow">ZENMARK DIGITAL</div>
@@ -278,6 +694,18 @@ function App() {
           </section>
         </section>
         <footer className="inventory-footer"><span>StockRoom staging</span><span>Inventory data is for demonstration only</span></footer>
+          </>
+        ) : (
+          <PurchaseOrdersView
+            staff={staff}
+            orders={purchaseOrders}
+            loading={purchaseOrdersLoading}
+            error={purchaseOrdersError}
+            selectedOrderId={selectedOrderId}
+            onSelectOrder={setSelectedOrderId}
+            onReceiptSaved={handleReceiptSaved}
+          />
+        )}
       </main>
     </div>
   );

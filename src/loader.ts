@@ -59,7 +59,31 @@ async function applyRow(r: RowResult, companyId: string, sites: Map<string, stri
           state: u.state, placeholder: u.placeholder, siteGuessed: u.siteGuessed,
         })),
       });
-      const units = await tx.unit.findMany({ where: { companyId, identity: { in: r.units.map((u) => u.identity) } }, select: { id: true, identity: true, siteId: true } });
+      const units = await tx.unit.findMany({ where: { companyId, identity: { in: r.units.map((u) => u.identity) } }, select: { id: true, identity: true, serial2: true, siteId: true } });
+      const plannedUnits = new Map(r.units.map((unit) => [unit.identity, unit]));
+      await tx.unitIdentifier.createMany({
+        skipDuplicates: true,
+        data: units.flatMap((unit) => {
+          const planned = plannedUnits.get(unit.identity);
+          if (!planned || planned.placeholder) return [];
+          return [
+            {
+              companyId,
+              unitId: unit.id,
+              kind: p.category === 'MOBILE' ? 'IMEI1' : 'MAKER_SERIAL',
+              value: unit.identity,
+              last5: unit.identity.slice(-5),
+            },
+            ...(unit.serial2 ? [{
+              companyId,
+              unitId: unit.id,
+              kind: 'IMEI2' as const,
+              value: unit.serial2,
+              last5: unit.serial2.slice(-5),
+            }] : []),
+          ];
+        }),
+      });
       await tx.stockTxn.createMany({
         skipDuplicates: true,
         data: units.map((u) => ({
