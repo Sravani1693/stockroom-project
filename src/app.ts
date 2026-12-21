@@ -20,6 +20,7 @@ import {
   sessionSecret,
   verifyPassword,
 } from './auth';
+import { countsRouter } from './counts';
 import { ensureCompanyAndSites } from './loader';
 import { luhnOk } from './normalise';
 
@@ -41,6 +42,7 @@ app.set('trust proxy', process.env.NODE_ENV === 'production' ? 1 : false);
 app.use(express.json({ limit: '16kb' }));
 app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 app.use(cookieParser(cookieSecret));
+app.use(countsRouter);
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
