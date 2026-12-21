@@ -1,13 +1,64 @@
 {
-  "name": "stockroom-counts",
+  "name": "stockroom-backend",
+  "version": "0.2.0",
   "private": true,
-  "type": "commonjs",
-  "scripts": {
-    "setup": "prisma generate && prisma db push && tsx prisma/seed.ts",
-    "dev": "tsx watch --env-file=.env src/server.ts",
-    "test": "tsx --env-file=.env --test test/counts.test.ts",
-    "build": "tsc"
+  "description": "StockRoom Release 1.0 for Zenmark Digital - Week 2: ledger, items and data load",
+  "engines": {
+    "node": ">=22 <23"
   },
-  "dependencies": { "@prisma/client": "6.19.0", "express": "4.21.2" },
-  "devDependencies": { "prisma": "6.19.0", "tsx": "4.20.6", "typescript": "5.9.3", "@types/express": "4.17.23", "@types/node": "22.18.0" }
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "web:dev": "vite --host 0.0.0.0",
+    "worker": "tsx src/worker.ts",
+    "build": "npm run web:build && tsc -p .",
+    "web:typecheck": "tsc -p web/tsconfig.json",
+    "web:build": "npm run web:typecheck && vite build",
+    "start": "node dist/src/server.js",
+    "start:staging": "npm run db:deploy && node dist/scripts/seed-staging.js && npm start",
+    "test": "vitest run --config vitest.config.ts",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:generate": "prisma generate",
+    "db:seed:staging": "tsx scripts/seed-staging.ts",
+    "load:file": "tsx scripts/load-file.ts",
+    "dry-run": "tsx scripts/dry-run.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.0.0",
+    "argon2": "^0.41.1",
+    "bullmq": "^5.34.0",
+    "cookie-parser": "^1.4.7",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.0",
+    "express-rate-limit": "^7.5.0",
+    "ioredis": "^5.4.1",
+    "multer": "^2.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.8",
+    "@types/express": "^4.17.21",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/supertest": "^6.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "prisma": "^6.0.0",
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vite": "^5.4.14",
+    "vitest": "^2.1.0"
+  },
+  "allowScripts": {
+    "argon2@0.41.1": true,
+    "@prisma/client@6.19.3": true,
+    "@prisma/engines@6.19.3": true,
+    "prisma@6.19.3": true,
+    "esbuild@0.28.2": true,
+    "esbuild@0.21.5": true,
+    "fsevents@2.3.3": true
+  }
 }
