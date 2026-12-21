@@ -20,6 +20,7 @@ enum UnitState {
   FAULTY
   AT_SERVICE
   RETURNED
+  WRITTEN_OFF
 }
 
 enum RunStatus {
@@ -321,4 +322,29 @@ model LoadRow {
   run        LoadRun   @relation(fields: [runId], references: [id], onDelete: Cascade)
 
   @@unique([runId, rowNo])
+}
+
+enum CountStatus {
+  NO_DIFFERENCE
+  PENDING
+  APPROVED
+}
+
+// What was found at a count. Stock changes only when a PENDING count is approved.
+model StockCount {
+  id           String      @id @default(cuid())
+  companyId    String
+  productId    String
+  siteId       String
+  countedQty   Int
+  systemQty    Int
+  missing      String[]
+  extra        String[]
+  status       CountStatus
+  countedById  String
+  approvedById String?
+  createdAt    DateTime    @default(now())
+  approvedAt   DateTime?
+
+  @@index([companyId, status])
 }
