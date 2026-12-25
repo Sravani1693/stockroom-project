@@ -1,0 +1,17 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Movement {
+  id        String   @id @default(cuid())
+  item      String
+  site      String
+  quantity  Int
+  actor     String
+  createdAt DateTime @default(now())
+}
