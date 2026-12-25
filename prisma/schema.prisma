@@ -348,3 +348,31 @@ model StockCount {
 
   @@index([companyId, status])
 }
+
+enum TransferStatus {
+  DRAFT
+  DISPATCHED
+  RECEIVED
+}
+
+// Stock moving between sites. Dispatched stock is in transit: at neither site.
+model Transfer {
+  id             String         @id @default(cuid())
+  companyId      String
+  productId      String
+  fromSiteId     String
+  toSiteId       String
+  quantity       Int
+  receivedQty    Int?
+  serials        String[]
+  status         TransferStatus @default(DRAFT)
+  note           String?
+  createdById    String
+  dispatchedById String?
+  receivedById   String?
+  createdAt      DateTime       @default(now())
+  dispatchedAt   DateTime?
+  receivedAt     DateTime?
+
+  @@index([companyId, status])
+}
