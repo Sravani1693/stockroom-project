@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { io } from 'socket.io-client';
 
 type Staff = { id: string; name: string; email: string; role: 'VIEWER' | 'CENTRAL_STORE' };
 type Product = {
@@ -422,6 +423,13 @@ function App() {
       .finally(() => { if (active) setCheckingSession(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!staff) return;
+    const socket = io();
+    socket.on('stock:test', (body: { message: string }) => console.log('stock:test', body.message));
+    return () => { socket.disconnect(); };
+  }, [staff]);
 
   useEffect(() => {
     if (!staff) return;

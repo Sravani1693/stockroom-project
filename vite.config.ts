@@ -6,7 +6,10 @@ export default defineConfig({
   root: path.resolve(__dirname, 'web'),
   plugins: [react()],
   server: {
-    proxy: { '/api': 'http://localhost:3000' },
+    proxy: {
+      '/api': 'http://localhost:3000',
+      '/socket.io': { target: 'http://localhost:3000', ws: true },
+    },
   },
   build: {
     outDir: path.resolve(__dirname, 'web-dist'),

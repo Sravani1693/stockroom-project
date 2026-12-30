@@ -53,6 +53,26 @@ export async function revokeSession(token: string): Promise<void> {
   await prisma.session.deleteMany({ where: { tokenHash: hashSessionToken(token) } });
 }
 
+/** The signed-in staff member for a session token, or null if it is unknown, expired or inactive. */
+export async function findStaffBySession(token: string): Promise<AuthenticatedStaff | null> {
+  const session = await prisma.session.findUnique({
+    where: { tokenHash: hashSessionToken(token) },
+    include: { staff: { include: { company: true } } },
+  });
+  if (!session || session.expiresAt <= new Date() || !session.staff.active) {
+    if (session) await revokeSession(token);
+    return null;
+  }
+  return {
+    id: session.staff.id,
+    companyId: session.staff.companyId,
+    companySlug: session.staff.company.slug,
+    email: session.staff.email,
+    name: session.staff.name,
+    role: session.staff.role,
+  };
+}
+
 export async function verifyPassword(passwordHash: string, password: string): Promise<boolean> {
   try {
     return await argon2.verify(passwordHash, password);
@@ -80,25 +100,14 @@ export const requireAuth: RequestHandler = asyncHandler(async (req, res, next) =
     return;
   }
 
-  const session = await prisma.session.findUnique({
-    where: { tokenHash: hashSessionToken(token) },
-    include: { staff: { include: { company: true } } },
-  });
-  if (!session || session.expiresAt <= new Date() || !session.staff.active) {
-    if (session) await revokeSession(token);
+  const staff = await findStaffBySession(token);
+  if (!staff) {
     res.clearCookie(SESSION_COOKIE, { path: '/' });
     res.status(401).json({ error: 'session expired' });
     return;
   }
 
-  req.authUser = {
-    id: session.staff.id,
-    companyId: session.staff.companyId,
-    companySlug: session.staff.company.slug,
-    email: session.staff.email,
-    name: session.staff.name,
-    role: session.staff.role,
-  };
+  req.authUser = staff;
   next();
 });
 
