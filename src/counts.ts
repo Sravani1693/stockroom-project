@@ -2,6 +2,7 @@ import type { UnitState } from '@prisma/client';
 import { Router } from 'express';
 import { asyncHandler, requireAuth, requireCentralStore } from './auth';
 import { prisma } from './db';
+import { publishStockChanged } from './live';
 
 const ON_SHELF: UnitState[] = ['SEALED', 'OPEN_BOX', 'DEMO', 'FAULTY'];
 const REASONS = ['damaged', 'theft suspected', 'miscount', 'found', 'wrong unit received', 'other'];
@@ -86,11 +87,12 @@ countsRouter.post('/api/v1/counts/:id/approve', requireAuth, requireCentralStore
   const why = note ? `${reason}: ${String(note).slice(0, 200)}` : String(reason);
 
   try {
-    await prisma.$transaction(async (tx) => {
+    const changed = await prisma.$transaction(async (tx) => {
       const count = await tx.stockCount.findFirst({ where: { id: req.params.id, companyId } });
       if (!count) throw new CountError(404, 'not found');
       if (count.status !== 'PENDING') throw new CountError(409, `count is ${count.status}`);
       const { productId, siteId } = count;
+      const siteIds = new Set([siteId]);
 
       const post = async (qty: number, site: string, key: string, unitId?: string) => {
         const where = { productId_siteId: { productId, siteId: site } };
@@ -131,6 +133,7 @@ countsRouter.post('/api/v1/counts/:id/approve', requireAuth, requireCentralStore
           if (!unit) throw new CountError(409, `serial ${value} is unknown or unavailable; resolve it and count again`);
           const qty = sellable(unit.state) ? 1 : 0;
           await tx.unit.update({ where: { id: unit.id }, data: { siteId } });
+          siteIds.add(unit.siteId);
           await post(-qty, unit.siteId, `out:${unit.id}`, unit.id);
           await post(qty, siteId, `in:${unit.id}`, unit.id);
         }
@@ -142,7 +145,9 @@ countsRouter.post('/api/v1/counts/:id/approve', requireAuth, requireCentralStore
       await tx.stockCount.update({
         where: { id: count.id }, data: { status: 'APPROVED', approvedById: userId, approvedAt: new Date() },
       });
+      return { productId, siteIds: [...siteIds] };
     }, serializable);
+    publishStockChanged(companyId, changed.productId, changed.siteIds);
 
     res.json({ id: req.params.id, status: 'APPROVED' });
   } catch (error) {

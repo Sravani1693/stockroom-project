@@ -19,7 +19,6 @@ export function attachLive(server: HttpServer): Server {
       if (!staff) { next(new Error('authentication required')); return; }
       // Staff only ever hear about their own company (R3).
       void socket.join(companyRoom(staff.companyId));
-      socket.data.companyId = staff.companyId;
       next();
     }).catch((error: unknown) => {
       console.error('Live connection failed:', error);
@@ -27,10 +26,14 @@ export function attachLive(server: HttpServer): Server {
     });
   });
 
-  live.on('connection', (socket) => {
-    live.to(companyRoom(socket.data.companyId)).emit('stock:test', { message: 'live updates connected' });
-  });
-
   io = live;
   return live;
+}
+
+/**
+ * Tell a company's open screens that an item's stock changed. Call only after the transaction commits.
+ * Carries no figures: each screen fetches the current number through the API.
+ */
+export function publishStockChanged(companyId: string, productId: string, siteIds: string[]): void {
+  io?.to(companyRoom(companyId)).emit('stock:changed', { productId, siteIds });
 }
