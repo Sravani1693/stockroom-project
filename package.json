@@ -16,6 +16,7 @@
     "start": "node dist/src/server.js",
     "start:staging": "npm run db:deploy && node dist/scripts/seed-staging.js && npm start",
     "test": "vitest run --config vitest.config.ts",
+    "test:db": "vitest run --config vitest.db.config.ts",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:generate": "prisma generate",
