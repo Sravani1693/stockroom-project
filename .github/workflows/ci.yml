@@ -7,6 +7,18 @@ on:
 jobs:
   build-test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: stockroom, POSTGRES_PASSWORD: stockroom, POSTGRES_DB: stockroom }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U stockroom"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://stockroom:stockroom@localhost:5432/stockroom
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,4 +28,6 @@ jobs:
       - run: npm ci
       - run: npm run db:generate
       - run: npm test
+      - run: npm run db:deploy
+      - run: npm run test:db
       - run: npm run build

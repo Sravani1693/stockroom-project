@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { asyncHandler, requireAuth, requireCentralStore, requireReadAccess } from './auth';
 import { prisma } from './db';
+import { publishStockChanged } from './live';
 
 const serializable = { isolationLevel: 'Serializable' as const };
 
@@ -91,6 +92,7 @@ transfersRouter.post('/api/v1/transfers/:id/dispatch', requireAuth, requireCentr
         data: { status: 'DISPATCHED', dispatchedById: userId, dispatchedAt: new Date() },
       });
     }, serializable);
+    publishStockChanged(companyId, transfer.productId, [transfer.fromSiteId]);
     res.json(view(transfer));
   } catch (error) {
     if (error instanceof TransferError) { res.status(error.status).json({ error: error.message }); return; }
@@ -127,6 +129,7 @@ transfersRouter.post('/api/v1/transfers/:id/receive', requireAuth, requireCentra
         },
       });
     }, serializable);
+    publishStockChanged(companyId, transfer.productId, [transfer.toSiteId]);
     res.json(view(transfer));
   } catch (error) {
     if (error instanceof TransferError) { res.status(error.status).json({ error: error.message }); return; }

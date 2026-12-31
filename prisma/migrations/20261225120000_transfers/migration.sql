@@ -1,4 +1,4 @@
-﻿CREATE TYPE "TransferStatus" AS ENUM ('DRAFT', 'DISPATCHED', 'RECEIVED');
+CREATE TYPE "TransferStatus" AS ENUM ('DRAFT', 'DISPATCHED', 'RECEIVED');
 CREATE TABLE "Transfer" (
   "id" TEXT NOT NULL,
   "companyId" TEXT NOT NULL,

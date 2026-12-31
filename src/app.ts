@@ -21,6 +21,7 @@ import {
   verifyPassword,
 } from './auth';
 import { countsRouter } from './counts';
+import { publishStockChanged } from './live';
 import { transfersRouter } from './transfers';
 import { ensureCompanyAndSites } from './loader';
 import { luhnOk } from './normalise';
@@ -502,6 +503,7 @@ app.post('/api/v1/receipts', requireAuth, requireCentralStore, asyncHandler(asyn
 
       return { receipt, receivedQty: updated[0].receivedQty };
     });
+    publishStockChanged(companyId, line.product.id, [line.purchaseOrder.siteId]);
     res.status(201).json({
       receipt: result.receipt,
       line: {

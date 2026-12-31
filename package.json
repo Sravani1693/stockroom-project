@@ -16,6 +16,7 @@
     "start": "node dist/src/server.js",
     "start:staging": "npm run db:deploy && node dist/scripts/seed-staging.js && npm start",
     "test": "vitest run --config vitest.config.ts",
+    "test:db": "vitest run --config vitest.db.config.ts",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:generate": "prisma generate",
@@ -34,7 +35,9 @@
     "ioredis": "^5.4.1",
     "multer": "^2.0.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.8",

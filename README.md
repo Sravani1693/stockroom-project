@@ -53,6 +53,10 @@ Receive a quantity-tracked line with `POST /api/v1/receipts`:
 
 For a serial-tracked line, pass one primary serial per unit in `units`; a dual-SIM phone can include its second IMEI as `secondary` (BRD R17). The response returns the updated line and its remaining `openQty`. An over-receipt returns HTTP 409; invalid or previously received serials are held and rejected.
 
+## Live stock updates
+
+The API also runs a Socket.io server on the same port, using the same session cookie. After a receipt, transfer or count approval is committed, it sends `stock:changed` with `{ productId, siteIds }` to that company's open screens, which then fetch the current figures. The Excel import runs in a separate worker and does not send live updates.
+
 ## Staging on Render
 
 The root `render.yaml` defines a free Node web service and a free PostgreSQL database. It deploys `main`, runs Prisma migrations and the staging seed before starting the API, and uses `/api/v1/health` as its HTTP health check. The service serves the built React app and API from one URL.
@@ -67,7 +71,10 @@ The root `render.yaml` defines a free Node web service and a free PostgreSQL dat
 
 ```bash
 npm test
+npm run test:db
 npm run build
 ```
 
-GitHub Actions runs Prisma generation, the test suite, and the build for pushes and pull requests.
+`npm run test:db` needs `DATABASE_URL` to point at a migrated PostgreSQL database. It posts 50 entries on one item at the same time and checks that stock on hand equals the sum of that item's movements. It works in temporary companies of its own and removes them afterwards.
+
+GitHub Actions runs Prisma generation, both test suites, and the build for pushes and pull requests.

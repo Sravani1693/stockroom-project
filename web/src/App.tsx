@@ -1,4 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { io } from 'socket.io-client';
+
+const LIVE_REFRESH_MS = 200;
 
 type Staff = { id: string; name: string; email: string; role: 'VIEWER' | 'CENTRAL_STORE' };
 type Product = {
@@ -411,6 +414,7 @@ function App() {
   const [stock, setStock] = useState<StockResult | null>(null);
   const [stockLoading, setStockLoading] = useState(false);
   const [stockError, setStockError] = useState('');
+  const [stockRevision, setStockRevision] = useState(0); // goes up when the server says stock changed
   const [loggingOut, setLoggingOut] = useState(false);
 
   useEffect(() => {
@@ -422,6 +426,26 @@ function App() {
       .finally(() => { if (active) setCheckingSession(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!staff) return;
+    const socket = io();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A burst of movements causes one refetch, not one per movement.
+    const refreshSoon = () => {
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        setStockRevision((current) => current + 1);
+      }, LIVE_REFRESH_MS);
+    };
+    socket.on('stock:changed', refreshSoon);
+    // Also refetch on every (re)connection, to pick up movements made while disconnected.
+    socket.on('connect', refreshSoon);
+    return () => {
+      clearTimeout(timer);
+      socket.disconnect();
+    };
+  }, [staff]);
 
   useEffect(() => {
     if (!staff) return;
@@ -445,7 +469,7 @@ function App() {
       })
       .finally(() => { if (!controller.signal.aborted) setProductsLoading(false); });
     return () => controller.abort();
-  }, [staff, search]);
+  }, [staff, search, stockRevision]);
 
   useEffect(() => {
     if (!staff || !selectedId) {
@@ -454,7 +478,8 @@ function App() {
       return;
     }
     const controller = new AbortController();
-    setStockLoading(true);
+    // A live refresh of the item already on screen keeps its figures visible while it loads.
+    if (stock?.product.id !== selectedId) setStockLoading(true);
     setStockError('');
     fetch('/api/v1/stock?productId=' + encodeURIComponent(selectedId), {
       credentials: 'same-origin',
@@ -469,7 +494,7 @@ function App() {
       })
       .finally(() => { if (!controller.signal.aborted) setStockLoading(false); });
     return () => controller.abort();
-  }, [staff, selectedId]);
+  }, [staff, selectedId, stockRevision]);
 
   useEffect(() => {
     if (!staff) {
