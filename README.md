@@ -1,4 +1,9 @@
 # StockRoom
+## Live demo
+
+- URL: https://stockroom-staging-ia9l.onrender.com
+- Test account: admin@stockroom.local
+- Test password: StockroomDemo2027!
 
 StockRoom is a TypeScript API and React screen for viewing inventory by product and location. The backend also contains the Week 2 Excel import pipeline; imports are disabled on the temporary Render staging service until a queue worker is provisioned.
 
